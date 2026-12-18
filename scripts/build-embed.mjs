@@ -50,6 +50,25 @@ function embedInto(html, actionsData, meta) {
   return html;
 }
 
+
+// /otw/ is shared with other users: embed an OTW-only meta so no other portfolio
+// (SWB, SWB-IRA1, Jette, NEW) or hub metadata leaks into that page.
+const OTW_BOOKS = ["OTW", "OTW #2"];
+function otwOnlyMeta(fullMeta) {
+  const m = structuredClone(fullMeta);
+  m.portfolios = (m.portfolios || []).filter((p) => OTW_BOOKS.includes(p.id));
+  for (const key of Object.keys(m)) {
+    if (!OTW_BOOKS.includes(key) && /new|swb|jette|ira|shop|schwab|brokerage/i.test(key)) {
+      delete m[key];
+    }
+  }
+  delete m.newAccountAsOf;
+  delete m.swbIra1AsOf;
+  m.dataQualityNote =
+    "Fresh Dec 16 Danelfin CSV exports for OTW and OTW #2. Quotes are Yahoo intraday at ~8:10 AM PST, not closes. Export percentage/performance fields contain apparent scaling anomalies and are not used.";
+  return m;
+}
+
 const meta = readJson("meta.json");
 const pages = [
   { tpl: "index.html", out: "index.html", actions: null },
@@ -57,6 +76,7 @@ const pages = [
     tpl: "otw/index.html",
     out: "otw/index.html",
     actions: "otw-actions.json",
+    otwOnly: true,
   },
   {
     tpl: "swb/index.html",
@@ -77,7 +97,7 @@ for (const page of pages) {
   let html = src;
   if (page.actions) {
     const actionsData = readJson(page.actions);
-    html = embedInto(src, actionsData, meta);
+    html = embedInto(src, actionsData, page.otwOnly ? otwOnlyMeta(meta) : meta);
     if (!html.includes("DASHBOARD_EMBEDDED")) {
       throw new Error(`Failed to embed data into ${page.tpl}`);
     }
