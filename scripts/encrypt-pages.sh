@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# Rebuild cleartext pages with embedded data, then StatiCrypt-encrypt for GitHub Pages.
-# Password is read from the bot box secrets file — never hardcoded.
+# Rebuild cleartext pages with embedded data, then encrypt each page for GitHub Pages
+# with scripts/encrypt-multi.mjs (AES-256-GCM envelope encryption, PBKDF2 key slots).
+#
+# Passwords:
+#   - Master (Gary): env var DANELFIN_PRIVATE_DASHBOARD_PASSWORD -> unlocks ALL pages.
+#   - OTW-only:      /home/box/agent-data/secrets/danelfin-otw-password
+#                    (override path with DANELFIN_OTW_PASSWORD_FILE) -> unlocks ONLY /otw/.
+# Passwords are never hardcoded, printed, or passed on a command line.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PASS_FILE="${DANELFIN_DASHBOARD_PASSWORD_FILE:-/home/box/agent-data/secrets/danelfin-dashboard-password}"
-if [[ ! -f "$PASS_FILE" ]]; then
-  echo "Missing password file: $PASS_FILE" >&2
+if [[ -z "${DANELFIN_PRIVATE_DASHBOARD_PASSWORD:-}" ]]; then
+  echo "DANELFIN_PRIVATE_DASHBOARD_PASSWORD is not set or empty." >&2
   exit 1
 fi
-PASSWORD="$(tr -d '\r\n' < "$PASS_FILE")"
-if [[ -z "$PASSWORD" ]]; then
-  echo "Password file is empty: $PASS_FILE" >&2
+
+OTW_PASS_FILE="${DANELFIN_OTW_PASSWORD_FILE:-/home/box/agent-data/secrets/danelfin-otw-password}"
+if [[ ! -f "$OTW_PASS_FILE" ]]; then
+  echo "Missing OTW-only password file: $OTW_PASS_FILE" >&2
+  exit 1
+fi
+OTW_PASSWORD="$(tr -d '\r\n' < "$OTW_PASS_FILE")"
+if [[ -z "$OTW_PASSWORD" ]]; then
+  echo "OTW-only password file is empty: $OTW_PASS_FILE" >&2
   exit 1
 fi
 
@@ -25,50 +36,19 @@ fi
 echo "Building cleartext pages with embedded data…"
 node scripts/build-embed.mjs
 
-if [[ ! -f .staticrypt.json ]]; then
-  echo "Generating StatiCrypt salt config…"
-  SALT="$(node -e "console.log(require('crypto').randomBytes(16).toString('hex'))")"
-  printf '{\n  "options": {\n    "salt": "%s"\n  }\n}\n' "$SALT" > .staticrypt.json
-fi
-
-export STATICRYPT_PASSWORD="$PASSWORD"
-
-encrypt_one() {
-  local clear_html="$1"
-  local dest_html="$2"
-  local tmp
-  tmp="$(mktemp -d)"
-  npx --yes staticrypt "$clear_html" \
-    -d "$tmp" \
-    -c .staticrypt.json \
-    --remember 14 \
-    --short \
-    --template-title "Gary A · Danelfin dashboards" \
-    --template-instructions "Enter the shared password to view this research dashboard." \
-    --template-button "Unlock" \
-    --template-placeholder "Password" \
-    --template-remember "Remember for 14 days" \
-    --template-color-primary "#3b82f6" \
-    --template-color-secondary "#0f172a"
-  local produced
-  produced="$(find "$tmp" -type f -name '*.html' | head -1)"
-  if [[ -z "$produced" || ! -f "$produced" ]]; then
-    echo "Encrypted output missing for $clear_html" >&2
-    find "$tmp" -type f >&2 || true
-    rm -rf "$tmp"
-    exit 1
-  fi
-  mkdir -p "$(dirname "$dest_html")"
-  cp "$produced" "$dest_html"
-  rm -rf "$tmp"
-  echo "published $dest_html"
-}
+export DANELFIN_MASTER_PW="$DANELFIN_PRIVATE_DASHBOARD_PASSWORD"
+export DANELFIN_OTW_PW="$OTW_PASSWORD"
+unset OTW_PASSWORD
 
 echo "Encrypting pages…"
-encrypt_one "build/clear/index.html" "$ROOT/index.html"
-encrypt_one "build/clear/otw/index.html" "$ROOT/otw/index.html"
-encrypt_one "build/clear/swb/index.html" "$ROOT/swb/index.html"
-encrypt_one "build/clear/new-jette/index.html" "$ROOT/new-jette/index.html"
+# Master password ONLY
+node scripts/encrypt-multi.mjs "build/clear/index.html"           "$ROOT/index.html"           DANELFIN_MASTER_PW
+node scripts/encrypt-multi.mjs "build/clear/swb/index.html"       "$ROOT/swb/index.html"       DANELFIN_MASTER_PW
+node scripts/encrypt-multi.mjs "build/clear/new-jette/index.html" "$ROOT/new-jette/index.html" DANELFIN_MASTER_PW
+# Master password + OTW-only password
+node scripts/encrypt-multi.mjs "build/clear/otw/index.html"       "$ROOT/otw/index.html"       DANELFIN_MASTER_PW DANELFIN_OTW_PW
+
+unset DANELFIN_MASTER_PW DANELFIN_OTW_PW
 
 mkdir -p "$ROOT/data"
 cat > "$ROOT/data/README.md" << 'STUB'
@@ -76,12 +56,11 @@ cat > "$ROOT/data/README.md" << 'STUB'
 
 Recommendation JSON is **not** published as plaintext.
 
-Weekly refresh embeds actions + meta into each page’s HTML, then encrypts the HTML with StatiCrypt.
-After you unlock a page with the shared password, the dashboard reads embedded data in-browser.
+Weekly refresh embeds actions + meta into each page’s HTML, then encrypts the HTML.
+After you unlock a page with an authorized password, the dashboard reads embedded data in-browser.
 
 Public stubs only — no ticker recommendations here.
 STUB
 rm -f "$ROOT/data/"*-actions.json "$ROOT/data/actions.json" "$ROOT/data/meta.json" 2>/dev/null || true
 
-unset STATICRYPT_PASSWORD
 echo "Done. Cleartext build left in build/clear/ (gitignored)."
