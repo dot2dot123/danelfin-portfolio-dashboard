@@ -64,8 +64,8 @@ function otwOnlyMeta(fullMeta) {
   }
   delete m.newAccountAsOf;
   delete m.swbIra1AsOf;
-  m.dataQualityNote =
-    "Fresh Dec 16 Danelfin CSV exports for OTW and OTW #2. Quotes are Yahoo intraday at ~8:10 AM PST, not closes. Export percentage/performance fields contain apparent scaling anomalies and are not used.";
+  m.dataQualityNote = fullMeta.otwDataQualityNote || "Fresh Danelfin CSV exports for OTW and OTW #2.";
+  delete m.otwDataQualityNote;
   return m;
 }
 
